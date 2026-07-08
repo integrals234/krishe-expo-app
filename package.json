@@ -3,20 +3,57 @@
   "version": "1.0.0",
   "main": "index.ts",
   "dependencies": {
+    "@morrowdigital/watermelondb-expo-plugin": "^2.4.0-beta.0",
+    "@nozbe/watermelondb": "^0.28.0",
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "@react-native-community/netinfo": "^12.0.1",
+    "@react-navigation/bottom-tabs": "^7.18.2",
+    "@react-navigation/native": "^7.3.3",
+    "@react-navigation/native-stack": "^7.17.5",
+    "@react-navigation/stack": "^7.10.5",
+    "@supabase/supabase-js": "^2.108.2",
+    "babel-preset-expo": "~56.0.0",
     "expo": "~56.0.12",
+    "expo-build-properties": "^56.0.19",
+    "expo-constants": "^56.0.18",
+    "expo-location": "^56.0.18",
     "expo-status-bar": "~56.0.4",
+    "expo-system-ui": "~56.0.5",
     "react": "19.2.3",
-    "react-native": "0.85.3"
+    "react-native": "0.85.3",
+    "react-native-ble-plx": "^3.5.1",
+    "react-native-gesture-handler": "~2.31.1",
+    "react-native-gifted-charts": "^1.4.77",
+    "react-native-linear-gradient": "^2.8.3",
+    "react-native-safe-area-context": "~5.7.0",
+    "react-native-screens": "^4.25.2",
+    "react-native-svg": "15.15.4",
+    "react-native-url-polyfill": "^3.0.0",
+    "react-native-view-shot": "5.1.0",
+    "zustand": "^5.0.14"
   },
   "devDependencies": {
+    "@babel/core": "^7.29.7",
+    "@babel/plugin-proposal-decorators": "^7.29.7",
+    "@babel/plugin-transform-class-properties": "^7.29.7",
+    "@babel/plugin-transform-private-methods": "^7.29.7",
     "@types/react": "~19.2.2",
+    "patch-package": "^8.0.1",
     "typescript": "~6.0.3"
   },
   "scripts": {
     "start": "expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
-    "web": "expo start --web"
+    "android": "expo run:android",
+    "build:apk": "expo run:android --variant release --no-install",
+    "build:apk:debug": "expo run:android --variant debug --no-install",
+    "ios": "expo run:ios",
+    "web": "expo start --web",
+    "postinstall": "patch-package"
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "@nozbe/with-observables": {
+      "react": "$react"
+    }
+  }
 }
