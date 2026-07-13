@@ -14,9 +14,9 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 
-import { deleteEncryptedBatch, deleteBatchesByFilenames } from '../watermelon/batchService';
-import { fetchAllBatches, syncToBackend } from '../watermelon/sync';
-import { EncryptedBatch } from '../watermelon/models/EncryptedBatch';
+import { deleteLocalBatch, deleteBatchesByFilenames } from '../watermelon/batchService';
+import { fetchAllBatches, syncToSupabase } from '../watermelon/sync';
+import { LocalKilnBatch } from '../watermelon/models/LocalKilnBatch';
 import type { RootStackParamList } from '../../App';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -47,14 +47,21 @@ function BatchCard({
   onSync,
   onDelete,
 }: {
-  batch: EncryptedBatch;
+  batch: LocalKilnBatch;
   index: number;
   isSyncing: boolean;
   isSyncAllRunning: boolean;
-  onSync: (batch: EncryptedBatch) => void;
-  onDelete: (batch: EncryptedBatch) => void;
+  onSync: (batch: LocalKilnBatch) => void;
+  onDelete: (batch: LocalKilnBatch) => void;
 }): React.ReactElement {
-  const receivedAt = batch.createdAt.toLocaleString();
+  const receivedAt = batch.receivedAt.toLocaleString();
+  const pointCount = (() => {
+    try {
+      return JSON.parse(batch.dataPointsJson).length;
+    } catch {
+      return 0;
+    }
+  })();
 
   return (
     <View style={styles.card}>
@@ -64,7 +71,7 @@ function BatchCard({
         </View>
         <View style={styles.cardMeta}>
           <Text style={styles.batchName} numberOfLines={1}>
-            {batch.sourceFilename}
+            {batch.batchName}
           </Text>
           <Text style={styles.kilnId}>{batch.kilnId}</Text>
         </View>
@@ -74,8 +81,12 @@ function BatchCard({
       <View style={styles.cardBody}>
         <View style={styles.metaRow}>
           <MetaItem label="Received" value={receivedAt} />
-          <MetaItem label="Payload" value="AES-256-GCM encrypted" />
+          <MetaItem label="Readings" value={`${pointCount} points`} />
+          <MetaItem label="Duration" value={`${batch.durationSeconds}s`} />
         </View>
+        <Text style={styles.sourceFile} numberOfLines={1}>
+          {batch.sourceFilename}
+        </Text>
       </View>
 
       <View style={styles.cardActions}>
@@ -130,7 +141,7 @@ function MetaItem({ label, value }: { label: string; value: string }): React.Rea
 export default function SavedBatchesScreen({
   navigation,
 }: SavedBatchesScreenProps): React.ReactElement {
-  const [batches, setBatches] = useState<EncryptedBatch[]>([]);
+  const [batches, setBatches] = useState<LocalKilnBatch[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [syncingBatchId, setSyncingBatchId] = useState<string | null>(null);
@@ -155,29 +166,24 @@ export default function SavedBatchesScreen({
     setIsRefreshing(false);
   }, [loadBatches]);
 
-  const promptDeleteCorrupt = useCallback(
-    (filenames: string[], diagnostics?: string[]) => {
-      const diagBlock = diagnostics?.length
-        ? `\nBackend reason:\n${diagnostics.join('\n')}\n`
-        : '';
+  const promptDeleteFailed = useCallback(
+    (filenames: string[]) => {
       Alert.alert(
-        'Corrupt Batches Skipped',
-        `${filenames.length} batch(es) could not be decrypted and were skipped:\n\n` +
-          `${filenames.join('\n')}\n` +
-          `${diagBlock}\n` +
-          'If reason=invalid_json, the blob decrypted but the JSON was malformed (firmware). ' +
-          'If reason=decryption_failed, the bytes/key/tag do not match. Delete here, then ' +
-          'Clear Flash on the kiln and record a fresh batch.',
+        'Upload Failed',
+        `${filenames.length} batch(es) could not be uploaded to Supabase:\n\n` +
+          `${filenames.join('\n')}\n\n` +
+          'Check your internet connection and Supabase credentials, then retry. ' +
+          'You can delete failed batches here if needed.',
         [
           { text: 'Keep', style: 'cancel' },
           {
-            text: 'Delete Corrupt',
+            text: 'Delete Failed',
             style: 'destructive',
             onPress: async () => {
               try {
                 const removed = await deleteBatchesByFilenames(filenames);
                 await loadBatches();
-                Alert.alert('Cleaned Up', `Removed ${removed} corrupt batch(es).`);
+                Alert.alert('Cleaned Up', `Removed ${removed} batch(es).`);
               } catch (err) {
                 const msg = err instanceof Error ? err.message : 'Delete failed';
                 Alert.alert('Delete Error', msg);
@@ -191,25 +197,23 @@ export default function SavedBatchesScreen({
   );
 
   const runSync = useCallback(async () => {
-    const result = await syncToBackend();
+    const result = await syncToSupabase();
     await loadBatches();
 
-    // Network/server failure with nothing uploaded → hard error.
-    if (result.pushed === 0 && (result.corruptFilenames?.length ?? 0) === 0) {
+    if (result.pushed === 0 && (result.failedFilenames?.length ?? 0) === 0) {
       if (result.error) Alert.alert('Sync Failed', result.error);
       return false;
     }
 
-    // Some or all uploaded; surface corrupt ones and offer cleanup.
-    if (result.corruptFilenames?.length) {
-      promptDeleteCorrupt(result.corruptFilenames, result.corruptDiagnostics);
+    if (result.failedFilenames?.length) {
+      promptDeleteFailed(result.failedFilenames);
     }
 
-    return result.pushed > 0;
-  }, [loadBatches, promptDeleteCorrupt]);
+    return result.pushed > 0 || (result.skipped ?? 0) > 0;
+  }, [loadBatches, promptDeleteFailed]);
 
   const handleSync = useCallback(
-    async (batch: EncryptedBatch) => {
+    async (batch: LocalKilnBatch) => {
       if (syncingBatchId || isSyncingAll) return;
       setSyncingBatchId(batch.id);
 
@@ -233,7 +237,7 @@ export default function SavedBatchesScreen({
     try {
       const ok = await runSync();
       if (ok) {
-        Alert.alert('Sync Complete', 'Valid batches were pushed to the backend.');
+        Alert.alert('Sync Complete', 'Batches were uploaded to Supabase.');
       }
     } finally {
       setIsSyncingAll(false);
@@ -241,10 +245,10 @@ export default function SavedBatchesScreen({
   }, [isSyncingAll, syncingBatchId, batches, runSync]);
 
   const handleDelete = useCallback(
-    (batch: EncryptedBatch) => {
+    (batch: LocalKilnBatch) => {
       Alert.alert(
         'Delete Batch',
-        `Remove "${batch.sourceFilename}" from this device?\n\n${
+        `Remove "${batch.batchName}" from this device?\n\n${
           batch.isSynced
             ? 'This batch has been synced to the cloud and is safe to delete locally.'
             : 'Warning: this batch has NOT been synced. Cloud data will NOT be affected.'
@@ -256,7 +260,7 @@ export default function SavedBatchesScreen({
             style: 'destructive',
             onPress: async () => {
               try {
-                await deleteEncryptedBatch(batch.id);
+                await deleteLocalBatch(batch.id);
                 await loadBatches();
               } catch (err) {
                 const msg = err instanceof Error ? err.message : 'Delete failed';
@@ -273,7 +277,7 @@ export default function SavedBatchesScreen({
   const unsyncedCount = batches.filter((b) => !b.isSynced).length;
 
   const renderItem = useCallback(
-    ({ item, index }: { item: EncryptedBatch; index: number }) => (
+    ({ item, index }: { item: LocalKilnBatch; index: number }) => (
       <BatchCard
         batch={item}
         index={index}
@@ -316,7 +320,7 @@ export default function SavedBatchesScreen({
       {isSyncingAll ? (
         <View style={styles.progressBanner}>
           <ActivityIndicator size="small" color={COLORS.primary} />
-          <Text style={styles.progressBannerText}>Syncing encrypted batches…</Text>
+          <Text style={styles.progressBannerText}>Syncing batches to Supabase…</Text>
         </View>
       ) : unsyncedCount > 0 ? (
         <View style={styles.warningBanner}>
@@ -345,7 +349,7 @@ export default function SavedBatchesScreen({
             <Text style={styles.emptyIcon}>📋</Text>
             <Text style={styles.emptyTitle}>No Saved Batches</Text>
             <Text style={styles.emptySubtitle}>
-              Connect to a kiln and download its encrypted data to see batch records here.
+              Connect to a kiln and download its JSON batch files to see records here.
             </Text>
             <TouchableOpacity
               style={styles.goConnectBtn}
@@ -558,6 +562,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: COLORS.textSecondary,
     fontWeight: '500',
+  },
+  sourceFile: {
+    fontSize: 11,
+    color: COLORS.textMuted,
+    fontFamily: Platform.OS === 'android' ? 'monospace' : 'Courier New',
   },
   cardActions: {
     flexDirection: 'row',

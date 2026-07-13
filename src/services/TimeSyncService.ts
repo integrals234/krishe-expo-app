@@ -27,20 +27,8 @@ export function toISTString(utcMs: number): string {
 // ─── Batch Transformation ─────────────────────────────────────────────────────
 
 /**
- * Transforms a raw (decrypted) ESP32 batch payload into a fully time-stamped
- * KilnBatch ready for local storage and Supabase sync.
- *
- * All provenance data (time, location) comes directly from the ESP32 JSON — the
- * phone contributes zero sensor data.  In production, start_time_utc will be an
- * NTP-synced RTC value and lat/lng will come from an on-board GPS module.
- *
- * Timestamp derivation per data point:
- *   absolute_utc_ms = Date.parse(start_time_utc) + time_offset_seconds × 1000
- *
- * Batch name derivation:
- *   batch_YYYYMMDD_HHMMSS  (IST wall-clock, second precision)
- *   Unique across device resets because start_time_utc encodes the epoch of the
- *   mock boot + the uptime offset — no two batches share the same second.
+ * Transforms a raw ESP32 JSON batch payload into a KilnBatch ready for
+ * local storage and direct Supabase sync.
  */
 export function transformRawBatch(raw: RawEspBatch): KilnBatch {
   // ── Absolute start time ─────────────────────────────────────────────────────
@@ -51,13 +39,14 @@ export function transformRawBatch(raw: RawEspBatch): KilnBatch {
     );
   }
 
-  // ── Batch name (IST wall-clock, second precision) ───────────────────────────
+  // Prefer firmware batch_name (e.g. batch_20260708120000); fall back to IST slug.
   const istStartDate = new Date(batchStartMs + IST_OFFSET_MS);
   const p = (n: number) => String(n).padStart(2, '0');
-  const batchName =
+  const generatedName =
     `batch_${istStartDate.getUTCFullYear()}` +
     `${p(istStartDate.getUTCMonth() + 1)}${p(istStartDate.getUTCDate())}` +
-    `_${p(istStartDate.getUTCHours())}${p(istStartDate.getUTCMinutes())}${p(istStartDate.getUTCSeconds())}`;
+    `${p(istStartDate.getUTCHours())}${p(istStartDate.getUTCMinutes())}${p(istStartDate.getUTCSeconds())}`;
+  const batchName = raw.batch_name?.trim() || generatedName;
 
   // ── Data points with absolute IST timestamps ────────────────────────────────
   const dataPoints: TemperatureReading[] = raw.data_points.map((point) => {

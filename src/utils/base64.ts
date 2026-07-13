@@ -67,6 +67,3 @@ export function base64DecodedLength(base64: string): number {
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
   return Math.floor((base64.length * 3) / 4) - padding;
 }
-
-/** Minimum .enc blob: 12-byte IV + 1-byte ciphertext + 16-byte GCM tag. */
-export const MIN_ENCRYPTED_BLOB_BYTES = 29;

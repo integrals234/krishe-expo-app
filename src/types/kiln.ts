@@ -55,11 +55,7 @@ export interface FlashFileInfo {
 }
 
 /**
- * Raw JSON structure decrypted from the .enc file streamed over FILE_DOWNLOAD.
- *
- * The ESP32 embeds all data-provenance fields directly — the phone contributes
- * no sensor data (no GPS, no clock).  In production, start_time_utc will come
- * from an NTP-synced RTC, and lat/lng from an on-board GPS module.
+ * Raw JSON structure from batch_*.json streamed over FILE_DOWNLOAD.
  */
 export interface RawEspBatch {
   batch_name: string;

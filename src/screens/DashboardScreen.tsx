@@ -16,8 +16,9 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { bleService } from '../services/BleManagerService';
 import { useKilnStore } from '../store/useKilnStore';
 import { FlashFileInfo } from '../types/kiln';
-import { queueEncryptedBatch, bytesToBase64 } from '../watermelon/batchService';
-import { MIN_ENCRYPTED_BLOB_BYTES } from '../utils/base64';
+import { queueKilnBatch } from '../watermelon/batchService';
+import { transformRawBatch } from '../services/TimeSyncService';
+import { RawEspBatch } from '../types/kiln';
 import type { RootStackParamList } from '../../App';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -168,16 +169,11 @@ export default function DashboardScreen({
     refreshStorageInfo();
   }, [refreshStorageInfo]);
 
-  // ── Download Data (blind transport) ──────────────────────────────────────
-  //
-  // The app is a pure courier: it receives AES-256-GCM encrypted binary blobs
-  // from the ESP32, converts them to Base64, and stores them in WatermelonDB.
-  // No decryption, no JSON parsing, no server-side data is needed on-device.
+  // ── Download Data (plain JSON) ───────────────────────────────────────────
   //
   // Flow:
-  //  1. LIST all .enc files on flash.
-  //  2. For each file: GET → receive binary blob → Base64 encode →
-  //     queueEncryptedBatch() (idempotent — skips duplicates automatically).
+  //  1. LIST all batch_*.json files on flash.
+  //  2. For each file: GET → receive JSON bytes → parse → queueKilnBatch().
 
   const handleDownload = useCallback(async () => {
     if (!connectedDevice) return;
@@ -188,7 +184,7 @@ export default function DashboardScreen({
       setDownloadStatus('syncing_time');
       const espFiles = await bleService.listFiles(connectedDevice);
       const completedFiles = espFiles.filter(
-        (f) => /^batch_(?:\d{14}|\d+)\.enc$/.test(f.filename) && !f.isActive,
+        (f) => /^batch_(?:\d{14}|\d+)\.json$/.test(f.filename) && !f.isActive,
       );
 
       if (completedFiles.length === 0) {
@@ -200,7 +196,7 @@ export default function DashboardScreen({
         return;
       }
 
-      // ── Download every .enc file and queue it ─────────────────────────
+      // ── Download every .json file and queue it ─────────────────────────
       setDownloadStatus('downloading');
       let savedCount = 0;
 
@@ -209,49 +205,48 @@ export default function DashboardScreen({
         setDownloadStatusDetail(`${i + 1} / ${completedFiles.length}`);
 
         try {
-          // ▼ react-native-ble-plx notification accumulation completes here.
-          //   rawBytes is the full .enc binary: [12B IV] + [cipher] + [16B tag].
           const rawBytes = await bleService.downloadFile(
             connectedDevice,
             filename,
             (rx, total) => setDownloadProgress(rx, total),
           );
 
-          if (rawBytes.length < MIN_ENCRYPTED_BLOB_BYTES) {
-            console.warn(
-              `[DL] ${filename}: payload too small (${rawBytes.length}B). Skipping corrupt download.`,
-            );
+          if (rawBytes.length < 2) {
+            console.warn(`[DL] ${filename}: payload too small (${rawBytes.length}B). Skipping.`);
             setDownloadStatus('downloading');
             continue;
           }
 
           if (expectedSize > 0 && rawBytes.length !== expectedSize) {
             console.warn(
-              `[DL] ${filename}: size mismatch — flash=${expectedSize}B, received=${rawBytes.length}B. Skipping corrupt download.`,
+              `[DL] ${filename}: size mismatch — flash=${expectedSize}B, received=${rawBytes.length}B. Skipping.`,
             );
             setDownloadStatus('downloading');
             continue;
           }
 
-          // The ESP32 sends a plain-JSON empty sentinel (starts with '{' = 0x7B)
-          // only when the requested file does not exist. A real .enc payload
-          // starts with a random IV byte that may legitimately be 0x7B, so only
-          // treat 0x7B as a sentinel when we could NOT size-verify against flash
-          // (a genuine .enc that matched expectedSize above is never the sentinel).
-          if (rawBytes.length === 0 || (expectedSize <= 0 && rawBytes[0] === 0x7b)) {
-            console.info(`[DL] ${filename}: empty sentinel received – skipped.`);
+          setDownloadStatus('processing');
+
+          const jsonText = new TextDecoder('utf-8').decode(rawBytes);
+          let raw: RawEspBatch;
+          try {
+            raw = JSON.parse(jsonText) as RawEspBatch;
+          } catch {
+            console.warn(`[DL] ${filename}: invalid JSON. Skipping.`);
+            setDownloadStatus('downloading');
+            continue;
+          }
+
+          if (!raw.batch_name || raw.batch_name === 'none' || !Array.isArray(raw.data_points)) {
+            console.info(`[DL] ${filename}: empty or incomplete batch — skipped.`);
             setDownloadStatus('downloading');
             continue;
           }
 
           setDownloadStatus('saving');
 
-          // ▼ THIS IS THE INTEGRATION POINT ─────────────────────────────────
-          // Convert raw binary to Base64 and persist to WatermelonDB.
-          // queueEncryptedBatch() is idempotent on `filename` — safe to retry.
-          const base64Payload = bytesToBase64(rawBytes);
-          const queued = await queueEncryptedBatch(kilnId ?? 'unknown', filename, base64Payload);
-          // ──────────────────────────────────────────────────────────────────
+          const kilnBatch = transformRawBatch(raw);
+          const queued = await queueKilnBatch(kilnId ?? 'unknown', filename, kilnBatch);
 
           if (queued) savedCount++;
           setDownloadStatus('downloading');

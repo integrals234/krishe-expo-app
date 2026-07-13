@@ -434,7 +434,7 @@ class BleManagerService {
   /**
    * Downloads a single batch file from the ESP32 as raw bytes.
    *
-   * When `filename` is provided (e.g. `"batch_1.enc"`), the method first
+   * When `filename` is provided (e.g. `"batch_1.json"`), the method first
    * writes a `GET <filename>` command to FILE_CMD_CHAR_UUID — this primes the
    * firmware with the target file BEFORE the FILE_DOWNLOAD subscription
    * arrives.  The ATT Write-with-Response guarantee means the firmware has
@@ -443,10 +443,9 @@ class BleManagerService {
    * When `filename` is `null` the GET write is skipped and the firmware falls
    * back to streaming the highest-numbered completed batch.
    *
-   * BLE chunks are accumulated as raw bytes (binary-safe).  Encrypted .enc
-   * streams start with an ASCII `LEN:<n>\n` header; completion is determined
-   * by byte count, NOT a trailing 0x00 (ciphertext often contains null bytes).
-   * Plain JSON empty payloads may still use a 0x00 EOF sentinel.
+   * BLE chunks are accumulated as raw bytes. JSON batch files use an ASCII
+   * `LEN:<n> CRC:<hex>\n` header when provided by firmware; completion is by
+   * byte count. Plain empty payloads may use a trailing 0x00 EOF sentinel.
    *
    * @param device    Connected BLE device
    * @param filename  Specific filename to request, or null for latest
@@ -457,10 +456,7 @@ class BleManagerService {
     filename: string | null,
     onProgress: (bytesSoFar: number, totalBytes: number) => void,
   ): Promise<Uint8Array> {
-    // BLE transfers can silently corrupt bytes in flight (right length, wrong
-    // values), which would produce an undecryptable blob at the backend. The
-    // kiln now sends a CRC-32 in the header; if the reassembled bytes don't
-    // match, we re-request the file — corruption is usually transient.
+    // CRC in the LEN header catches corrupted BLE transfers; retry on mismatch.
     const maxAttempts = 3;
     let lastError: Error | undefined;
 
@@ -485,7 +481,7 @@ class BleManagerService {
     filename: string | null,
     onProgress: (bytesSoFar: number, totalBytes: number) => void,
   ): Promise<Uint8Array> {
-    const isEncryptedDownload = !!filename?.endsWith('.enc');
+    const isJsonBatchDownload = !!filename?.endsWith('.json');
 
     return new Promise<Uint8Array>((resolve, reject) => {
       const doSubscribe = () => {
@@ -550,9 +546,9 @@ class BleManagerService {
             return;
           }
 
-          // Plain JSON empty sentinel only — never for encrypted .enc blobs.
+          // Plain JSON empty sentinel when no LEN header was parsed.
           if (
-            !isEncryptedDownload &&
+            isJsonBatchDownload &&
             expectedBytes < 0 &&
             this.byteBuffer.length > 0 &&
             this.byteBuffer[this.byteBuffer.length - 1] === 0x00
@@ -567,7 +563,7 @@ class BleManagerService {
           );
           const newlineIdx = headStr.indexOf('\n');
           if (newlineIdx < 0) {
-            if (isEncryptedDownload && headerAccumulator.length > 64) {
+            if (isJsonBatchDownload && headerAccumulator.length > 64) {
               fail('BLE download failed: LEN header not received from kiln.');
             }
             return false;
@@ -579,7 +575,7 @@ class BleManagerService {
             /^LEN:(\d+)(?: CRC:([0-9A-Fa-f]{8}))?\n$/,
           );
           if (!headerMatch) {
-            if (isEncryptedDownload) {
+            if (isJsonBatchDownload) {
               fail(`BLE download failed: invalid LEN header ${JSON.stringify(headerLine)}`);
               return true;
             }
